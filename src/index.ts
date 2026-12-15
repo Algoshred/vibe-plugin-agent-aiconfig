@@ -6,6 +6,8 @@
  * and config editing across Claude Code, OpenCode, Goose, Amp, Copilot, and Crush.
  */
 
+import { chmodSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { Elysia, t } from "elysia";
 import type {
   HostServices,
@@ -21,9 +23,32 @@ import {
 
 // ── Helper: run bridle CLI ───────────────────────────────────────────────
 
+function resolveBridleEnv(
+  dataDir?: string,
+): Record<string, string | undefined> {
+  const baseEnv: Record<string, string | undefined> = { ...process.env };
+  const trimmed = dataDir?.trim();
+  if (!trimmed) return baseEnv;
+
+  const bridleConfigDir = join(trimmed, "bridle");
+  mkdirSync(bridleConfigDir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(bridleConfigDir, 0o700);
+  } catch {
+    // Non-POSIX filesystems may ignore chmod.
+  }
+
+  return {
+    ...baseEnv,
+    XDG_CONFIG_HOME: bridleConfigDir,
+    BRIDLE_CONFIG_DIR: bridleConfigDir,
+  };
+}
+
 async function runBridle(
   args: string[],
   jsonOutput = true,
+  dataDir?: string,
 ): Promise<{ ok: boolean; output: string; parsed?: unknown }> {
   const fullArgs = [...args];
   if (jsonOutput) fullArgs.push("-o", "json");
@@ -33,6 +58,7 @@ async function runBridle(
       stdout: "pipe",
       stderr: "pipe",
       timeout: 30_000,
+      env: resolveBridleEnv(dataDir),
     });
 
     const stdout = await new Response(proc.stdout).text();
@@ -65,12 +91,15 @@ async function runBridle(
 
 // ── Routes ───────────────────────────────────────────────────────────────
 
-function createBridleRoutes() {
+function createBridleRoutes(dataDir?: string) {
+  const exec = (args: string[], jsonOutput = true) =>
+    runBridle(args, jsonOutput, dataDir);
+
   return (
     new Elysia()
       // Status
       .get("/status", async () => {
-        const result = await runBridle(["status"]);
+        const result = await exec(["status"]);
         return result.ok
           ? { status: "ok", data: result.parsed ?? result.output }
           : { status: "error", error: result.output };
@@ -78,7 +107,7 @@ function createBridleRoutes() {
 
       // Init
       .post("/init", async () => {
-        const result = await runBridle(["init"], false);
+        const result = await exec(["init"], false);
         return result.ok
           ? { status: "ok", message: result.output }
           : { status: "error", error: result.output };
@@ -88,7 +117,7 @@ function createBridleRoutes() {
       .get(
         "/profiles/:harness",
         async ({ params }) => {
-          const result = await runBridle(["profile", "list", params.harness]);
+          const result = await exec(["profile", "list", params.harness]);
           return result.ok
             ? { profiles: result.parsed ?? result.output }
             : { error: result.output };
@@ -100,7 +129,7 @@ function createBridleRoutes() {
       .get(
         "/profiles/:harness/:name",
         async ({ params }) => {
-          const result = await runBridle([
+          const result = await exec([
             "profile",
             "show",
             params.harness,
@@ -119,7 +148,7 @@ function createBridleRoutes() {
         async ({ params, body }) => {
           const args = ["profile", "create", params.harness, body.name];
           if (body.fromCurrent) args.push("--from-current");
-          const result = await runBridle(args, false);
+          const result = await exec(args, false);
           return result.ok
             ? { status: "ok", message: result.output }
             : { error: result.output };
@@ -137,7 +166,7 @@ function createBridleRoutes() {
       .put(
         "/profiles/:harness/:name/switch",
         async ({ params }) => {
-          const result = await runBridle(
+          const result = await exec(
             ["profile", "switch", params.harness, params.name],
             false,
           );
@@ -152,7 +181,7 @@ function createBridleRoutes() {
       .delete(
         "/profiles/:harness/:name",
         async ({ params }) => {
-          const result = await runBridle(
+          const result = await exec(
             ["profile", "delete", params.harness, params.name],
             false,
           );
@@ -167,7 +196,7 @@ function createBridleRoutes() {
         async ({ params, query }) => {
           const args = ["profile", "diff", params.harness, params.name];
           if (query.other) args.push(query.other);
-          const result = await runBridle(args, false);
+          const result = await exec(args, false);
           return result.ok ? { diff: result.output } : { error: result.output };
         },
         {
@@ -182,7 +211,7 @@ function createBridleRoutes() {
         async ({ body }) => {
           const args = ["install", body.source];
           if (body.force) args.push("--force");
-          const result = await runBridle(args, false);
+          const result = await exec(args, false);
           return result.ok
             ? { status: "ok", message: result.output }
             : { error: result.output };
@@ -199,7 +228,7 @@ function createBridleRoutes() {
       .get(
         "/config/:key",
         async ({ params }) => {
-          const result = await runBridle(["config", "get", params.key], false);
+          const result = await exec(["config", "get", params.key], false);
           return result.ok
             ? { key: params.key, value: result.output }
             : { error: result.output };
@@ -211,7 +240,7 @@ function createBridleRoutes() {
       .put(
         "/config/:key",
         async ({ params, body }) => {
-          const result = await runBridle(
+          const result = await exec(
             ["config", "set", params.key, body.value],
             false,
           );
@@ -230,6 +259,7 @@ function createBridleRoutes() {
             timeout: 5000,
             stdout: "pipe",
             stderr: "ignore",
+            env: resolveBridleEnv(dataDir),
           });
           if (proc.exitCode === 0) {
             return {
@@ -256,7 +286,7 @@ const PLUGIN_VERSION = "2026.509.3";
  * subprocess spawns, so no module-level state is required.
  */
 export const createPlugin: VibePluginFactory = (
-  _ctx: ProfileContext,
+  ctx: ProfileContext,
 ): VibePlugin => {
   const lifecycle = createLifecycleHooks({
     name: PLUGIN_NAME,
@@ -276,6 +306,7 @@ export const createPlugin: VibePluginFactory = (
     capabilities: {
       storage: "rw",
       secrets: "read",
+      subprocess: true,
       broadcast: true,
     },
     name: PLUGIN_NAME,
@@ -287,7 +318,7 @@ export const createPlugin: VibePluginFactory = (
     apiPrefix: "/api/bridle",
 
     createRoutes() {
-      return createBridleRoutes();
+      return createBridleRoutes(ctx.dataDir);
     },
 
     onServerStart: lifecycle.onServerStart,
