@@ -6,7 +6,7 @@
  * and config editing across Claude Code, OpenCode, Goose, Amp, Copilot, and Crush.
  */
 
-import { chmodSync, mkdirSync } from "node:fs";
+import { readFileSync, chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { Elysia, t } from "elysia";
 import type {
@@ -278,7 +278,22 @@ function createBridleRoutes(dataDir?: string) {
 // ── Plugin Export ────────────────────────────────────────────────────────
 
 const PLUGIN_NAME = "bridle";
-const PLUGIN_VERSION = "2026.509.3";
+function readPackageVersion(): string {
+  try {
+    const pkgPath = new URL("../package.json", import.meta.url);
+    const parsed = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
+      version?: unknown;
+    };
+    if (typeof parsed.version === "string" && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    /* fallback below if package.json is unavailable */
+  }
+  return "0.0.0";
+}
+
+const PLUGIN_VERSION = readPackageVersion();
 
 /**
  * Plugin contract V2 factory. Builds a fresh VibePlugin (with its own
